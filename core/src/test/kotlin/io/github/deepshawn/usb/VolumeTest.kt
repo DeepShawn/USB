@@ -35,6 +35,36 @@ class VolumeTest {
         assertThrows(InvalidMedia::class.java) { FatVolume.open(device) }
     }
 
+    @Test fun distinguishUnsafeExFatVolumesBeforeBrowsing() {
+        val boot = ByteArray(512)
+        byteArrayOf(0xeb.toByte(), 0x76, 0x90.toByte()).copyInto(boot)
+        "EXFAT   ".toByteArray().copyInto(boot, 3)
+        boot[105] = 1
+        boot[108] = 9
+        boot[110] = 1
+        boot[510] = 0x55
+        boot[511] = 0xaa.toByte()
+        val disk = object : BlockDevice(100000, 512) {
+            override fun readExact(lba: Long, count: Int) = boot.copyOf(count * 512)
+        }
+        fun rejected(reason: String) {
+            val error = assertThrows(InvalidMedia::class.java) { FatVolume.open(disk) }
+            assertTrue(error.message.orEmpty(), error.message.orEmpty().contains(reason))
+        }
+        boot[106] = 2
+        rejected("未正常卸载")
+        boot[106] = 6
+        rejected("介质故障")
+        boot[106] = 8
+        rejected("卷状态")
+        boot[106] = 0
+        boot[110] = 2
+        rejected("单份 FAT")
+        boot[110] = 1
+        boot[105] = 2
+        rejected("exFAT 1.0")
+    }
+
     @Test fun streamsOrRejectsShortFiles() {
         var short = false
         val volume = object : ReadVolume {

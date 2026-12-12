@@ -18,7 +18,7 @@
 | LiquidUI | [固定提交](https://github.com/DeepShawn/LiquidUI/tree/0ae920091b3b2b18620213ab22f17acbf11f750b/native)，MIT。上游 Android Activity 是展示程序。直接编译其 `core/paint.cpp`，经 JNI 调用 `Paint::gradient` 和 `Paint::glass`，用 AndroidView 承载静态背景。未引入网页、示例界面、壁纸或字体。该 C++ 接口不是稳定 SDK。 |
 | Compose | Google Maven，BOM 2025.12.01，固定 Material 3 1.5.0-alpha13。BOM 默认的 1.4.0 将 Expressive 主题设为内部可见。仅在主题和加载指示器使用官方实验性 opt-in。升级时复查 API 与最低构建要求。 |
 | 无障碍 | 操作、内容和进度均由 Compose 提供。玻璃背景不获取焦点。低内存设备、系统关闭动效、用户关闭玻璃或 JNI 加载失败时使用不透明表面。系统深浅色，API 31 起使用动态色。 |
-| FatFs | [R0.16 patch 1](https://github.com/abbrev/fatfs/tree/30ca13c62615df0d2e9104ab41256985b96590c1)，ChaN 宽松许可。通过自定义只读块回调和 UTF-16 长文件名接入，编译时禁用写入。CMake 对生成的编译单元加入 exFAT 有效数据长度检查，未修改子模块。C++ 只在当前调用持有 JNI 引用，结束后卸载。 |
+| FatFs | [R0.16 patch 1](https://github.com/abbrev/fatfs/tree/30ca13c62615df0d2e9104ab41256985b96590c1)，ChaN 宽松许可。通过自定义只读块回调和 UTF-16 长文件名接入，编译时禁用写入。CMake 在生成的编译单元内检查 exFAT 有效数据长度，并在打开文件时将它传给当前请求。JNI 只请求有效区间内的文件数据，其余部分按逻辑长度补零。未修改子模块。C++ 只在当前调用持有 JNI 引用，结束后卸载。 |
 | NTFS 与 Ext | 在 Kotlin 块设备层实现有限的只读解析。未直接链接 NTFS-3G 或 lwext4，避免在尚未验证移植和许可证前引入完整读写驱动。ntfs-3g、e2fsprogs 只用来制作和交叉检查测试镜像。 |
 
 工具链为 JDK 21、JVM 字节码目标 17（核心及应用）、Gradle 8.13、AGP 8.13.2、Kotlin 2.2.21、compile/target 36、min 26、NDK 29.0.14206865、CMake 3.22.1。版本目录、Gradle 锁和 Git 子模块共同记录依赖。APK assets 含项目和第三方许可。

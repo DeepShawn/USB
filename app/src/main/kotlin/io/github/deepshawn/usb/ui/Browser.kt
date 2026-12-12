@@ -104,7 +104,7 @@ internal fun Browser(modifier: Modifier, volume: ReadVolume, glass: Boolean, tra
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${visible.size} 项", Modifier.weight(1f))
+                Text(if (files == null) "" else "${visible.size} 项", Modifier.weight(1f))
                 TextButton(onClick = { bySize = !bySize }) { Text(if (bySize) "按大小 ↓" else "按名称 ↑") }
             }
             if (error != null) Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)

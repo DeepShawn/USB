@@ -43,7 +43,14 @@ internal fun Exception.userMessage(): String = when (this) {
     is CancellationException -> throw this
     is InvalidMedia, is TransportError, is SenseError -> message ?: "无法读取介质"
     is SecurityException -> "访问权限已失效"
-    else -> "读取失败，请确认介质完整、设备已连接且未被占用"
+    // Report the failed stage without displaying arbitrary exceptions or private paths.
+    else -> when (message) {
+        "FatFs: cannot mount volume" -> "已识别文件系统，但无法加载卷。请先用电脑备份文件"
+        "FatFs: cannot open directory" -> "无法打开此目录，请返回上一级或重新识别设备"
+        "FatFs: invalid directory entry or chain" -> "目录记录或簇链校验失败，已停止浏览。请先用电脑备份文件"
+        "FatFs: directory read failed" -> "读取目录数据失败，请检查连接后重新识别设备"
+        else -> "读取失败，请确认介质完整、设备已连接且未被占用"
+    }
 }
 
 /** The worker owns the handles. Invalidation precedes close and defeats stale UI results. */

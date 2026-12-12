@@ -7,6 +7,7 @@ cmake --build drivers/fat/build
 ./gradlew :tools:disk-image:installDist
 cli="$PWD/tools/disk-image/build/install/disk-image/bin/disk-image"
 export JAVA_OPTS="-Xcheck:jni -Djava.library.path=$PWD/drivers/fat/build"
+integration="$PWD/tests/integration"
 dir="$(mktemp -d)"
 trap 'rm -rf -- "$dir"' EXIT
 cd "$dir"
@@ -89,25 +90,5 @@ fsck.exfat -n large.img
 JAVA_OPTS="$JAVA_OPTS -Xmx128m" "$cli" large.img 512 /large.bin |
     grep eb3cacf558f165d2bd8b262299f7e6a1008cbd9c4e01b93e45cdc15daab9fb49
 
-# A valid directory checksum must not make uninitialized exFAT bytes readable.
-python3 - <<'PY'
-import struct
-with open("large.img", "r+b") as disk:
-    boot = disk.read(512)
-    heap, _, root = struct.unpack_from("<III", boot, 88)
-    at = (heap + (root - 2) * (1 << boot[109])) * (1 << boot[108])
-    disk.seek(at)
-    data = bytearray(disk.read(4096))
-    start = next(i for i in range(0, len(data), 32) if data[i] == 0x85)
-    end = start + (1 + data[start + 1]) * 32
-    struct.pack_into("<Q", data, start + 40, 0)
-    total = 0
-    for i, b in enumerate(data[start:end]):
-        if i not in (2, 3):
-            total = (((total >> 1) | (total << 15)) + b) & 65535
-    struct.pack_into("<H", data, start + 2, total)
-    disk.seek(at)
-    disk.write(data)
-PY
-if "$cli" large.img 512 / > failed.log 2>&1; then exit 1; fi
-grep 'FatFs: directory read failed' failed.log
+# Test initialized prefixes, zero-filled tails, and corrupt exFAT entries.
+python3 "$integration/exfat_lengths.py" "$cli"

@@ -7,8 +7,12 @@ private fun validateExFat(disk: BlockDevice, boot: ByteArray): Long {
     val clusterShift = boot.u8(109)
     verify(shift in 9..12 && 1 shl shift == disk.sectorSize && clusterShift <= 25 - shift &&
         clusterShift <= 15, "不支持的 exFAT 扇区或簇大小")
-    verify(boot.u16(104) == 0x100 && boot.u16(106) == 0 && boot.u8(110) == 1,
-        "exFAT 版本、卷状态或 FAT 数量不受支持")
+    verify(boot.u16(104) == 0x100, "仅支持 exFAT 1.0")
+    val flags = boot.u16(106)
+    verify(flags and 0x04 == 0, "exFAT 已标记介质故障，请先在电脑上备份重要文件")
+    verify(flags and 0x02 == 0, "exFAT 卷标记为未正常卸载，已停止浏览。请先用电脑备份文件")
+    verify(boot.u8(110) == 1, "目前仅支持单份 FAT 表的 exFAT 卷")
+    verify(flags == 0, "不支持的 exFAT 卷状态（0x${flags.toString(16)}）")
     val sectors = boot.u64(72)
     val table = boot.u32(80)
     val length = boot.u32(84)

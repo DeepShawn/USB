@@ -2,17 +2,28 @@ cmake_minimum_required(VERSION 3.22)
 project(usb_fat LANGUAGES C CXX)
 set(FATFS "${CMAKE_CURRENT_LIST_DIR}/../../third_party/fatfs/source")
 
-# FatFs R0.16 reads DataLength and does not zero-fill bytes beyond ValidDataLength.
-# Refuse these streams before listing or opening them. Keep the pinned checkout intact.
+# FatFs R0.16 uses DataLength even for partially initialized exFAT streams.
+# Capture ValidDataLength while f_open still owns the verified directory entry.
+# Keep the pinned checkout and public FatFs structs unchanged.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FATFS}/ff.c")
 file(READ "${FATFS}/ff.c" original)
 set(anchor "memcpy(dirb + 1 * SZDIRE, dp->dir, SZDIRE);")
-set(guard "if (ld_64(dirb + XDIR_ValidFileSize) != ld_64(dirb + XDIR_FileSize)) return FR_INT_ERR;")
-string(REPLACE "${anchor}" "${anchor}\n\t${guard}" guarded "${original}")
-if(guarded STREQUAL original)
+set(guard [=[
+    const QWORD logical = ld_64(dirb + XDIR_FileSize);
+    const QWORD valid = ld_64(dirb + XDIR_ValidFileSize);
+    if (valid > logical || ((dirb[XDIR_Attr] & AM_DIR) && valid != logical)) return FR_INT_ERR;
+]=])
+string(REPLACE "${anchor}" "${anchor}\n${guard}" guarded "${original}")
+set(open_anchor "init_alloc_info(&fp->obj, &dj);")
+set(capture [=[
+    extern void usb_exfat_valid_length(FSIZE_t);
+    usb_exfat_valid_length(ld_64(fs->dirbuf + XDIR_ValidFileSize));
+]=])
+string(REPLACE "${open_anchor}" "${open_anchor}\n${capture}" adapted "${guarded}")
+if(guarded STREQUAL original OR adapted STREQUAL guarded)
     message(FATAL_ERROR "FatFs changed. Review the exFAT valid data length guard.")
 endif()
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ff-guarded.c" "${guarded}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ff-guarded.c" "${adapted}")
 add_library(usb_fat SHARED bridge.cpp "${CMAKE_CURRENT_BINARY_DIR}/ff-guarded.c" "${FATFS}/ffunicode.c")
 if(NOT ANDROID)
     find_path(JNI_HEADERS jni.h PATHS "$ENV{JAVA_HOME}/include" REQUIRED)

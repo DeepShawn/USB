@@ -49,7 +49,7 @@ SOFTWARE.
 
 FatFs R0.16 patch 1 (ChaN), https://elm-chan.org/fsw/ff/
 Source mirror https://github.com/abbrev/fatfs/tree/30ca13c62615df0d2e9104ab41256985b96590c1
-Our compile-time configuration, exFAT valid data length check, JNI adapter and
+Our compile-time configuration, exFAT length checks and zero filling, JNI adapter and
 read-only sector callbacks are in drivers/fat. The original files retain their notices.
 /*----------------------------------------------------------------------------/
 /  FatFs - Generic FAT Filesystem Module  R0.16                               /

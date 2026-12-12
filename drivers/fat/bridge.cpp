@@ -1,9 +1,11 @@
 #include "ff.h"
 #include "diskio.h"
 #include <jni.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 namespace {
 constexpr int maxTransfer = 1 << 20;
@@ -25,6 +27,7 @@ struct Request {
     jmethodID readBlocks = nullptr;
     int budget = 32768;
     FATFS fs{};
+    std::optional<FSIZE_t> validLength;
     std::array<TCHAR, maxPath + 1> path{};
     std::unique_lock<std::mutex> lock{volumeMutex, std::defer_lock};
 
@@ -56,6 +59,11 @@ struct Request {
     }
 };
 } // namespace
+
+// Called only from FatFs f_open, after successful lookup of the specific file.
+extern "C" void usb_exfat_valid_length(FSIZE_t valid) {
+    if (current) current->validLength = valid;
+}
 
 extern "C" DSTATUS disk_status(BYTE drive) {
     return drive == 0 && current ? STA_PROTECT : STA_NOINIT;
@@ -98,8 +106,9 @@ Java_io_github_deepshawn_usb_vfs_FatBridge_list(
     if (f_opendir(&dir, request.path.data()) != FR_OK) return fail(env, "FatFs: cannot open directory");
     FILINFO item{};
     while (!env->ExceptionCheck()) {
-        if (f_readdir(&dir, &item) != FR_OK) {
-            fail(env, "FatFs: directory read failed");
+        const auto result = f_readdir(&dir, &item);
+        if (result != FR_OK) {
+            fail(env, result == FR_INT_ERR ? "FatFs: invalid directory entry or chain" : "FatFs: directory read failed");
             break;
         }
         if (!item.fname[0]) break;
@@ -123,20 +132,28 @@ Java_io_github_deepshawn_usb_vfs_FatBridge_read(
         !request.mount(name)) return fail(env, "FatFs: invalid mount or range");
     FIL file{};
     if (f_open(&file, request.path.data(), FA_READ) != FR_OK) return fail(env, "FatFs: cannot open file");
-    if (f_size(&file) != static_cast<FSIZE_t>(size) || f_lseek(&file, offset) != FR_OK ||
-        f_tell(&file) != static_cast<FSIZE_t>(offset)) {
-        fail(env, "FatFs: size changed or seek failed");
+    const auto start = static_cast<FSIZE_t>(offset);
+    const auto valid = request.fs.fs_type == FS_EXFAT ? request.validLength : std::optional<FSIZE_t>(f_size(&file));
+    if (f_size(&file) != static_cast<FSIZE_t>(size) || !valid || *valid > f_size(&file)) {
+        fail(env, "FatFs: invalid or changed file length");
+    } else if (start < *valid && (f_lseek(&file, start) != FR_OK || f_tell(&file) != start)) {
+        fail(env, "FatFs: seek failed");
     } else {
+        // The exFAT spec requires reads beyond ValidDataLength to return zeroes.
+        // Never seek into an uninitialized tail or expose the sector padding.
+        const int initialized = start < *valid ? static_cast<int>(std::min<FSIZE_t>(length, *valid - start)) : 0;
         std::array<BYTE, 32768> buffer{};
         for (int pos = 0; pos < length && !env->ExceptionCheck();) {
-            const auto wanted = static_cast<UINT>(std::min<int>(buffer.size(), length - pos));
+            const auto chunk = std::min<int>(buffer.size(), length - pos);
+            const auto wanted = static_cast<UINT>(std::clamp(initialized - pos, 0, chunk));
             UINT actual = 0;
-            if (f_read(&file, buffer.data(), wanted, &actual) != FR_OK || actual != wanted) {
+            if (wanted && (f_read(&file, buffer.data(), wanted, &actual) != FR_OK || actual != wanted)) {
                 fail(env, "FatFs: incomplete read");
                 break;
             }
-            env->SetByteArrayRegion(dst, pos, actual, reinterpret_cast<const jbyte *>(buffer.data()));
-            pos += actual;
+            std::fill(buffer.begin() + actual, buffer.begin() + chunk, 0);
+            env->SetByteArrayRegion(dst, pos, chunk, reinterpret_cast<const jbyte *>(buffer.data()));
+            pos += chunk;
         }
     }
     f_close(&file);
