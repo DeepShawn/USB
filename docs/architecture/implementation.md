@@ -1,0 +1,40 @@
+# 实现与构建
+
+## 模块与生命周期
+
+- `:core` 是无 Android 依赖的 Kotlin/JVM 库。`BlockDevice.read` 每次最多 1 MiB，必须完整返回。扇区大小为 512 至 4096 的 2 次幂，总字节数受有符号 Long 限制。`slice` 先检查剩余容量，防止整数回绕和跨分区读取。只读路径没有写缓存。
+- `BulkPipe` 封装一个 USB 接口。`Bot` 串行化同一接口上所有 LUN 的命令和状态传输。每次批量读取最多 16 KiB。超时、短包、标签或剩余长度不匹配均拒绝返回数据。传输错误会尝试 Bulk-Only Reset 和清除两端点 HALT，失败后废弃会话。设备命令失败时读取 sense。只在首次 TEST UNIT READY 报 UNIT ATTENTION 时重试一次。
+- `ScsiDisk` 使用 READ CAPACITY(10)，必要时使用 (16)。只有后者返回的扇区指数可用于展示物理扇区大小。READ(10) 跨 32 位 LBA 时使用 READ(16)。Android 无法区分 GET_MAX_LUN 请求的 STALL 和其他负返回，此时只探测 LUN 0，仍需完成后续读命令。
+- `inspect` 处理无分区表卷、主分区、扩展分区链以及含保护 MBR 的 GPT。拒绝混合 MBR、重叠分区、主备 GPT 不一致和异常 CRC。不自动修复。EBR 最多 128 项，GPT 最多 4096 项且条目区不超过 1 MiB。
+- `ReadVolume` 提供目录与按偏移读取。`VolumePath` 限制路径分量、层级和控制字符。每个目录最多 8192 项。对不支持的布局或无法区分的记录，可能拒绝整个目录。签名匹配不能证明文件系统可用。
+- `:app` 通过不可变的一次性授权回调和 UsbManager 再核验权限，使用 `claimInterface(..., false)`，不会强行分离系统驱动。每次设备会话持有独立句柄，断开后撤销共享、取消任务、等待正在执行的操作退出并释放句柄。设备身份和 URI 只在当前会话内有效。
+- `UsbDocumentsProvider` 需要系统 MANAGE_DOCUMENTS 权限或 Android 颁发的 URI 授权。卷默认不公开。开启时创建随机根 ID，只提供目录和只读代理文件描述符。每次代理读取前后检查会话，禁止原始块设备作为文档发布。
+- `TransferService` 仅由用户操作启动，为单任务 dataSync 前台服务。通知不含文件名。用户取消、系统超时、卷断开或校验错误均不得报告成功。不持久化任务，进程结束后不续传。整盘备份按块顺序读取，无法保证源盘被其他程序修改时的一致性。
+
+## 组件与许可
+
+| 组件 | 来源与边界 |
+| --- | --- |
+| LiquidUI | [固定提交](https://github.com/DeepShawn/LiquidUI/tree/0ae920091b3b2b18620213ab22f17acbf11f750b/native)，MIT。上游 Android Activity 是展示程序。直接编译其 `core/paint.cpp`，经 JNI 调用 `Paint::gradient` 和 `Paint::glass`，用 AndroidView 承载静态背景。未引入网页、示例界面、壁纸或字体。该 C++ 接口不是稳定 SDK。 |
+| Compose | Google Maven，BOM 2025.12.01，固定 Material 3 1.5.0-alpha13。BOM 默认的 1.4.0 将 Expressive 主题设为内部可见。仅在主题和加载指示器使用官方实验性 opt-in。升级时复查 API 与最低构建要求。 |
+| 无障碍 | 操作、内容和进度均由 Compose 提供。玻璃背景不获取焦点。低内存设备、系统关闭动效、用户关闭玻璃或 JNI 加载失败时使用不透明表面。系统深浅色，API 31 起使用动态色。 |
+| FatFs | [R0.16 patch 1](https://github.com/abbrev/fatfs/tree/30ca13c62615df0d2e9104ab41256985b96590c1)，ChaN 宽松许可。通过自定义只读块回调和 UTF-16 长文件名接入，编译时禁用写入。CMake 对生成的编译单元加入 exFAT 有效数据长度检查，未修改子模块。C++ 只在当前调用持有 JNI 引用，结束后卸载。 |
+| NTFS 与 Ext | 在 Kotlin 块设备层实现有限的只读解析。未直接链接 NTFS-3G 或 lwext4，避免在尚未验证移植和许可证前引入完整读写驱动。ntfs-3g、e2fsprogs 只用来制作和交叉检查测试镜像。 |
+
+工具链为 JDK 21、JVM 字节码目标 17（核心及应用）、Gradle 8.13、AGP 8.13.2、Kotlin 2.2.21、compile/target 36、min 26、NDK 29.0.14206865、CMake 3.22.1。版本目录、Gradle 锁和 Git 子模块共同记录依赖。APK assets 含项目和第三方许可。
+
+## 宿主机工具
+
+Linux 下设置 JAVA_HOME 指向完整 JDK，准备 C/C++ 编译器、CMake 3.22+ 和 Ninja。核心 JAR 可独立执行分区、NTFS 和 Ext 解析。FAT32/exFAT 需要匹配宿主架构的 JNI 库。
+
+```sh
+./gradlew :core:assemble :tools:disk-image:installDist
+cmake -S drivers/fat -B drivers/fat/build -G Ninja
+cmake --build drivers/fat/build
+export JAVA_OPTS="-Djava.library.path=$PWD/drivers/fat/build"
+tools/disk-image/build/install/disk-image/bin/disk-image disk.img 512
+tools/disk-image/build/install/disk-image/bin/disk-image disk.img 512 /
+tools/disk-image/build/install/disk-image/bin/disk-image disk.img 512 /file.txt
+```
+
+只接受普通文件。以上命令分别显示布局、列出可识别卷根目录、计算卷内文件的 SHA-256。省略扇区参数时使用 512 字节。应用与宿主机均不写入来源镜像。

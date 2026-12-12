@@ -1,0 +1,6 @@
+[submodule "third_party/LiquidUI"]
+	path = third_party/LiquidUI
+	url = https://github.com/DeepShawn/LiquidUI.git
+[submodule "third_party/fatfs"]
+	path = third_party/fatfs
+	url = https://github.com/abbrev/fatfs.git
