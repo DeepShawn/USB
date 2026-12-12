@@ -25,6 +25,7 @@ internal data class VolumeInfo(
     val hint: String?,
     val volume: ReadVolume?,
     val issue: String? = null,
+    val direct: TreeRoute.Direct? = null,
 )
 
 internal data class DiskInfo(
@@ -119,7 +120,9 @@ internal class Session : Closeable {
                 issue = error.userMessage()
                 null
             }
-            VolumeInfo(part.start, view.size, part.name, volume?.format ?: hint, volume, issue)
+            val direct = if (disk is io.github.deepshawn.usb.scsi.ScsiDisk && volume?.format == "exFAT" &&
+                part.allowsExFatCreate) TreeRoute.Direct(disk, part, view.read(0)) else null
+            VolumeInfo(part.start, view.size, part.name, volume?.format ?: hint, volume, issue, direct)
         }
         return DiskInfo(name, disk.size, disk.sectorSize, physical, layout.table.name, parts, DiskTools(guarded))
     }

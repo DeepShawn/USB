@@ -9,7 +9,9 @@ import io.github.deepshawn.usb.block.verify
 
 enum class Table { MBR, GPT, RAW }
 
-data class Partition(val start: Long, val sectors: Long, val type: String, val name: String = "") {
+data class Partition(val start: Long, val sectors: Long, val type: String, val name: String = "", val attributes: Long = 0) {
+    val allowsExFatCreate get() = attributes == 0L && (type == "RAW" || type == "0x07" ||
+        type == "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")
     fun open(disk: BlockDevice) = disk.slice(start, sectors)
 }
 

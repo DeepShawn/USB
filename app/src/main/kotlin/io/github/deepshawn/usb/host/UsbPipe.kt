@@ -32,6 +32,9 @@ internal class UsbPipe private constructor(
     override fun sendCommand(wrapper: ByteArray) =
         connection.bulkTransfer(output, wrapper, wrapper.size, TIMEOUT_MS)
 
+    override fun send(bytes: ByteArray, offset: Int, length: Int) =
+        connection.bulkTransfer(output, bytes, offset, length, TIMEOUT_MS)
+
     override fun receive(bytes: ByteArray, offset: Int, length: Int) =
         connection.bulkTransfer(input, bytes, offset, length, TIMEOUT_MS)
 

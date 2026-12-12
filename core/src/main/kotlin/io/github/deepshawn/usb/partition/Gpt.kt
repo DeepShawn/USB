@@ -72,7 +72,7 @@ internal fun readGpt(disk: BlockDevice): Layout {
             verify(start in header.first..header.last && end in start..header.last, "GPT 分区越界")
             val name = String(data, pos + 56, 72, Charsets.UTF_16LE).substringBefore('\u0000')
                 .filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
-            add(Partition(start, end - start + 1, type.toString(), name))
+            add(Partition(start, end - start + 1, type.toString(), name, ByteBuffer.wrap(data, pos + 48, 8).order(ByteOrder.LITTLE_ENDIAN).long))
         }
     }
     checkRanges(partitions, header.first, header.last + 1)

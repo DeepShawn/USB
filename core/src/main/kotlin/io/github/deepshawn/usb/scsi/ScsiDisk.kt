@@ -1,7 +1,9 @@
 package io.github.deepshawn.usb.scsi
 
-import io.github.deepshawn.usb.block.BlockDevice
-import io.github.deepshawn.usb.block.verify
+import io.github.deepshawn.usb.block.*
+import io.github.deepshawn.usb.partition.Partition
+import io.github.deepshawn.usb.partition.inspect
+import io.github.deepshawn.usb.vfs.*
 import java.nio.ByteBuffer
 
 class ScsiDisk private constructor(
@@ -19,6 +21,58 @@ class ScsiDisk private constructor(
             ByteBuffer.allocate(16).put(0x88.toByte()).put(0).putLong(lba).putInt(count)
         }
         return bot.command(lun, cdb.array(), count * sectorSize)
+    }
+
+    private fun checkWritable() {
+        bot.command(lun, ByteArray(6)) // Don't clear UNIT ATTENTION on a write path.
+        val protected = try {
+            val mode = bot.command(lun, byteArrayOf(0x1a, 8, 0x3f, 0, 4, 0), 4)
+            verify(mode.u8(0) >= 3, "无法确认写保护状态")
+            mode.u8(2) and 128 != 0
+        } catch (e: SenseError) {
+            if (e.key != 5) throw e
+            val mode = bot.command(lun, byteArrayOf(0x5a, 8, 0x3f, 0, 0, 0, 0, 0, 8, 0), 8)
+            verify(mode.u8(0) != 0 || mode.u8(1) >= 6, "无法确认写保护状态")
+            mode.u8(3) and 128 != 0
+        }
+        verify(!protected, "介质有写保护")
+    }
+
+    private fun syncCache() {
+        bot.command(lun, ByteArray(10).apply { this[0] = 0x35 })
+    }
+
+    internal fun writeBlocks(lba: Long, data: ByteArray) {
+        require(data.size in sectorSize..MAX_TRANSFER && data.size % sectorSize == 0)
+        val count = data.size / sectorSize
+        require(lba in 0..sectors - count)
+        val cdb = if (lba + count - 1 <= 0xffffffffL) {
+            ByteBuffer.allocate(10).put(0x2a).put(0).putInt(lba.toInt()).put(0).putShort(count.toShort())
+        } else {
+            ByteBuffer.allocate(16).put(0x8a.toByte()).put(0).putLong(lba).putInt(count)
+        }
+        bot.command(lun, cdb.array(), data.size, data)
+    }
+
+    /** Only available for a previously inspected partition on this claimed USB transport. */
+    fun importExFat(
+        part: Partition, expectedBoot: ByteArray, source: TreeSource, plan: TreePlan,
+        move: Boolean, progress: (Long, TreePhase) -> Unit,
+    ) = bot.exclusive {
+        verify(part.allowsExFatCreate && part in inspect(this).partitions, "分区已变化或不支持写入")
+        val view = part.open(this)
+        val identity = view.read(0)
+        verify(identity.has(3, "EXFAT   ") && identity.u64(64) in listOf(0L, part.start) &&
+            expectedBoot.size == sectorSize && identity.indices.all { it == 112 || identity[it] == expectedBoot[it] },
+            "已更换介质或卷状态已变化")
+        checkWritable()
+        val sectors = identity.u64(72)
+        verify(sectors in 24..part.sectors, "分区边界异常")
+        val target = ExFatCreate(view.slice(0, sectors), identity, { lba, data ->
+            require(lba in 0..sectors - data.size / sectorSize)
+            writeBlocks(part.start + lba, data)
+        }, ::syncCache)
+        transferTree(plan, source, target, move, progress)
     }
 
     companion object {

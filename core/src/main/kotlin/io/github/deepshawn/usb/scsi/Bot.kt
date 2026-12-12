@@ -9,6 +9,7 @@ import java.nio.ByteOrder.LITTLE_ENDIAN
 interface BulkPipe : Closeable {
     fun maxLun(): Int
     fun sendCommand(wrapper: ByteArray): Int
+    fun send(bytes: ByteArray, offset: Int, length: Int): Int
     fun receive(bytes: ByteArray, offset: Int, length: Int): Int
     fun resetRecovery()
 }
@@ -18,7 +19,8 @@ class SenseError(val key: Int, val asc: Int, val ascq: Int) : IOException(
     when {
         asc == 0x3a -> "没有存储介质"
         key == 2 -> "介质尚未就绪"
-        key == 3 -> "介质读取错误"
+        key == 3 -> "介质读写错误"
+        key == 7 -> "介质有写保护"
         key == 6 -> "介质已更换，请重新识别"
         else -> "SCSI 命令失败"
     } + " (sense %02x/%02x/%02x)".format(key, asc, ascq),
@@ -35,6 +37,21 @@ class Bot(private val pipe: BulkPipe, private val checkActive: () -> Unit = {}) 
     private var tag = 0
     private var closed = false
     private var usable = true
+    private var owner: Thread? = null
+
+    // Reject other clients instead of holding the BOT monitor across native reads.
+    internal fun <T> exclusive(block: () -> T): T {
+        synchronized(this) {
+            active()
+            expect(owner == null, "设备正在写入")
+            owner = Thread.currentThread()
+        }
+        try {
+            return block()
+        } finally {
+            synchronized(this) { owner = null }
+        }
+    }
 
     val maxLun by lazy {
         active()
@@ -43,6 +60,7 @@ class Bot(private val pipe: BulkPipe, private val checkActive: () -> Unit = {}) 
 
     private fun active() {
         checkActive()
+        expect(owner == null || owner === Thread.currentThread(), "设备正在独占写入")
         if (closed || !usable) throw TransportError("设备会话已结束")
     }
 
@@ -54,10 +72,14 @@ class Bot(private val pipe: BulkPipe, private val checkActive: () -> Unit = {}) 
     }
 
     @Synchronized
-    internal fun command(lun: Int, cdb: ByteArray, size: Int = 0): ByteArray {
+    internal fun command(lun: Int, cdb: ByteArray, size: Int = 0, output: ByteArray? = null): ByteArray {
+        if (output != null || cdb[0].toInt() == 0x35) {
+            expect(owner === Thread.currentThread(), "写入需要独占会话")
+            require(output == null || output.size == size)
+        }
         active()
         try {
-            val result = transfer(lun, cdb, size)
+            val result = transfer(lun, cdb, size, output)
             if (result.success) {
                 expect(result.data.size == size, "数据阶段短传输")
                 return result.data
@@ -84,25 +106,27 @@ class Bot(private val pipe: BulkPipe, private val checkActive: () -> Unit = {}) 
                 usable = false
                 failure.addSuppressed(reset)
             }
-            throw failure // Never report or replay a partial read.
+            throw failure // Never replay a partial command.
         }
     }
 
-    private fun transfer(lun: Int, cdb: ByteArray, size: Int): Result {
+    private fun transfer(lun: Int, cdb: ByteArray, size: Int, output: ByteArray? = null): Result {
         active()
         val id = ++tag
         val cbw = ByteBuffer.allocate(31).order(LITTLE_ENDIAN)
-            .putInt(0x43425355).putInt(id).putInt(size).put(0x80.toByte())
+            .putInt(0x43425355).putInt(id).putInt(size).put(if (output != null || cdb[0].toInt() == 0x35) 0 else 0x80.toByte())
             .put(lun.toByte()).put(cdb.size.toByte()).put(cdb).array()
         expect(pipe.sendCommand(cbw) == 31, "CBW 超时或短传输")
 
-        val data = ByteArray(size)
+        val data = output ?: ByteArray(size)
         var offset = 0
         while (offset < size) {
             active()
             // Android 8 limits bulkTransfer to 16 KiB.
             val request = minOf(size - offset, 16384)
-            val actual = pipe.receive(data, offset, request)
+            val actual = if (output == null) pipe.receive(data, offset, request)
+                else pipe.send(data, offset, request)
+            if (output != null) expect(actual == request, "USB 写入超时、短传输或断开")
             expect(actual in 0..request, "数据读取超时、STALL 或断开")
             offset += actual
             if (actual < request) break

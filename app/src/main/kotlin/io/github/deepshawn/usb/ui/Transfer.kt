@@ -11,6 +11,12 @@ import io.github.deepshawn.usb.MainActivity
 import io.github.deepshawn.usb.R
 import io.github.deepshawn.usb.block.DiskTools
 import io.github.deepshawn.usb.host.SourceFile
+import io.github.deepshawn.usb.host.TreeRoute
+import io.github.deepshawn.usb.host.SystemTreeTarget
+import io.github.deepshawn.usb.vfs.TreeSource
+import io.github.deepshawn.usb.vfs.TreePlan
+import io.github.deepshawn.usb.vfs.TreePhase
+import io.github.deepshawn.usb.vfs.transferTree
 import io.github.deepshawn.usb.host.SystemFolder
 import io.github.deepshawn.usb.host.folderMessage
 import io.github.deepshawn.usb.provider.SharedVolumes
@@ -33,10 +39,21 @@ internal data class Task(
     val total: Long,
     val done: Long = 0,
     val verifying: Boolean = false,
+    val phase: TreePhase? = null,
     val result: String? = null,
 )
 
-private typealias Progress = (Long, Boolean) -> Unit
+private class Progress(private val task: Task, private val job: Job) {
+    operator fun invoke(done: Long, verifying: Boolean) {
+        job.ensureActive()
+        Queue.state.value = task.copy(done = done, verifying = verifying)
+    }
+
+    fun tree(done: Long, phase: TreePhase) {
+        job.ensureActive()
+        Queue.state.value = task.copy(done = done, phase = phase)
+    }
+}
 
 private class Work(
     val initial: Task,
@@ -80,8 +97,23 @@ internal class Transfer(private val app: Application) : AndroidViewModel(app) {
 
     fun importFile(folder: SystemFolder, source: SourceFile, name: String) {
         launch(Work(Task(name, source.bytes ?: -1L), "，请检查目标文件和临时文件") { progress ->
-            val receipt = folder.importFile(source, name, progress)
+            val receipt = folder.importFile(source, name, progress::invoke)
             "已写入并回读校验 · SHA-256\n" + receipt.sha256
+        })
+    }
+
+    fun importTree(route: TreeRoute, source: TreeSource, plan: TreePlan, move: Boolean) {
+        val warning = if (route is TreeRoute.Direct) "。请检查两端，提交中断后先用电脑检查 U 盘"
+            else "。请检查两端和目标中的 usb-*.part 临时目录"
+        val task = Task(plan.root.name, plan.bytes, phase = TreePhase.COPYING)
+        launch(Work(task, warning) { progress ->
+            when (route) {
+                is TreeRoute.Mounted -> transferTree(plan, source,
+                    SystemTreeTarget(app, route.tree, route.folder), move, progress::tree)
+                is TreeRoute.Direct -> route.disk.importExFat(route.part, route.boot, source, plan, move, progress::tree)
+            }
+            val result = if (move) "已移动，手机原件已移除" else "已复制，手机原件已保留"
+            "$result\n共 ${plan.files} 个文件，已回读校验 SHA-256"
         })
     }
 
@@ -152,7 +184,9 @@ class TransferService : Service() {
                 val message = withContext(Dispatchers.IO) { execute(work) }
                 Queue.state.value = work.initial.copy(done = work.initial.total, result = message)
             } catch (_: CancellationException) {
-                Queue.state.value = work.initial.copy(result = "已取消或设备已断开$warning")
+                val status = if (Queue.state.value?.phase == TreePhase.REMOVING) "清理中断，部分手机原件可能已移除"
+                    else "已取消或设备已断开"
+                Queue.state.value = work.initial.copy(result = status + warning)
             } catch (e: Exception) {
                 Queue.state.value = work.initial.copy(result = e.folderMessage() + warning)
             } catch (_: LinkageError) {
@@ -168,10 +202,7 @@ class TransferService : Service() {
 
     private suspend fun execute(work: Work): String {
         val job = currentCoroutineContext().job
-        return work.action { done, verifying ->
-            job.ensureActive()
-            Queue.state.value = work.initial.copy(done = done, verifying = verifying)
-        }
+        return work.action(Progress(work.initial, job))
     }
 
     private fun notification(): Notification {

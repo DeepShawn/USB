@@ -10,3 +10,14 @@ java {
     withSourcesJar()
 }
 dependencies { testImplementation(libs.junit) }
+
+// The image suite needs a host FatFs library, exfatprogs and the fixture-only Python environment.
+tasks.test { exclude("**/ExFatImageTest*") }
+tasks.register<Test>("exFatImages") {
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    include("**/ExFatImageTest.class")
+    systemProperty("java.library.path", rootProject.file("drivers/fat/build").absolutePath)
+    jvmArgs("-Xcheck:jni")
+    outputs.upToDateWhen { false }
+}

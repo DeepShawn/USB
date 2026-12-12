@@ -24,6 +24,8 @@ class BotTest {
         val commands = mutableListOf<Int>()
         var lastRead = -1L
         var requested = 0
+        var shortWrite = false
+        var writeCalls = 0
         var lun = 0
         private var tag = 0
         private var op = 0
@@ -38,10 +40,11 @@ class BotTest {
             assertEquals(0x43425355, cbw.int)
             assertEquals(++tag, cbw.int)
             requested = cbw.int
-            assertEquals(128, cbw.get().toInt() and 255)
+            val direction = cbw.get().toInt() and 255
             lun = cbw.get().toInt()
             val cdbLength = cbw.get().toInt()
             op = cbw.get().toInt() and 255
+            assertEquals(if (op in listOf(0x2a, 0x8a, 0x35)) 0 else 128, direction)
             commands += op
             val cdb = ByteBuffer.wrap(wrapper)
             data = ByteArray(requested)
@@ -55,6 +58,12 @@ class BotTest {
                     assertEquals(0x10, cdb[16].toInt())
                     assertEquals(32, cdb.getInt(25))
                     response.putLong(0x100001fffL).putInt(512).put(13, 3)
+                }
+                0x2a, 0x8a -> {
+                    val short = op == 0x2a
+                    assertEquals(if (short) 10 else 16, cdbLength)
+                    lastRead = if (short) cdb.getInt(17).toLong() and 0xffffffffL else cdb.getLong(17)
+                    assertEquals(requested, (if (short) cdb.getShort(22).toInt() else cdb.getInt(25)) * 512)
                 }
                 0x28, 0x88 -> {
                     assertEquals(if (op == 0x28) 10 else 16, cdbLength)
@@ -70,6 +79,16 @@ class BotTest {
                 else -> fail("unexpected opcode $op")
             }
             return if (fault == Fault.SHORT_CBW) 30 else 31
+        }
+
+        override fun send(bytes: ByteArray, offset: Int, length: Int): Int {
+            assertTrue(op == 0x2a || op == 0x8a)
+            assertEquals(offset, sent)
+            assertTrue(length in 1..16384)
+            assertEquals(42.toByte(), bytes[offset])
+            writeCalls++
+            sent += length
+            return if (shortWrite) length - 1 else length
         }
 
         override fun receive(bytes: ByteArray, offset: Int, length: Int): Int {
@@ -102,6 +121,30 @@ class BotTest {
         }
 
         override fun close() { closes++ }
+    }
+
+    @Test fun writesRequireExclusivityAndNeverRetry() {
+        val pipe = Fake(large = true)
+        Bot(pipe).use { bot ->
+            val disk = bot.open(0)
+            val data = ByteArray(32768) { 42 }
+            assertThrows(TransportError::class.java) { disk.writeBlocks(0, data) }
+            bot.exclusive {
+                assertThrows(IllegalArgumentException::class.java) { disk.writeBlocks(disk.sectors - 1, data) }
+                assertThrows(IllegalArgumentException::class.java) { disk.writeBlocks(0, ByteArray(1)) }
+                for (lba in listOf(256L, 0xffffffffL, 0x100000000L)) {
+                    disk.writeBlocks(lba, data)
+                    assertEquals(lba, pipe.lastRead)
+                }
+                assertEquals(listOf(0x2a, 0x8a, 0x8a), pipe.commands.takeLast(3))
+                assertEquals(6, pipe.writeCalls)
+                pipe.shortWrite = true
+                assertThrows(TransportError::class.java) { disk.writeBlocks(128, data) }
+                assertEquals(7, pipe.writeCalls)
+                assertEquals(1, pipe.resets)
+            }
+            assertThrows(TransportError::class.java) { disk.writeBlocks(0, data) }
+        }
     }
 
     @Test fun probeToMbrAndBoundedReads() {

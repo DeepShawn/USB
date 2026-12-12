@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 cmake -S drivers/fat -B drivers/fat/build -G Ninja
 cmake --build drivers/fat/build
-./gradlew :tools:disk-image:installDist
+./gradlew :tools:disk-image:installDist :core:exFatImages
 cli="$PWD/tools/disk-image/build/install/disk-image/bin/disk-image"
 export JAVA_OPTS="-Xcheck:jni -Djava.library.path=$PWD/drivers/fat/build"
 integration="$PWD/tests/integration"

@@ -150,6 +150,10 @@ internal fun FolderBrowser(
                             edit = Edit.Create
                         }) { Text("新建文件夹") }
                     }
+                    if (!isPhoneTree(tree)) {
+                        val route = remember(tree, current) { TreeRoute.Mounted(tree, current) }
+                        TreeImport(route, location, transfer, !updating && !transferring)
+                    }
                     Text("复制后自动校验。完成后请使用系统安全弹出。", style = MaterialTheme.typography.bodySmall)
                 } else Text("系统不允许在此目录写入，请选择其他文件夹。")
             }

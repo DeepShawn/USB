@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.deepshawn.usb.host.userMessage
 import io.github.deepshawn.usb.vfs.Entry
+import io.github.deepshawn.usb.vfs.TreePhase
 import io.github.deepshawn.usb.vfs.ReadVolume
 import io.github.deepshawn.usb.vfs.VolumePath
 import kotlinx.coroutines.*
@@ -31,7 +32,13 @@ internal fun TransferDialog(model: Transfer) {
         text = {
             if (task.result != null) SelectionContainer { Text(task.result) }
             else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (task.verifying) Text("回读校验中")
+                when (task.phase) {
+                    TreePhase.COPYING -> Text("检查空间并复制，请勿拔盘")
+                    TreePhase.VERIFYING -> Text("回读检查目录和文件内容")
+                    TreePhase.CHECKING_SOURCE -> Text("删除前再次核对手机原件")
+                    TreePhase.REMOVING -> Text("正在移除已校验的手机原件")
+                    null -> if (task.verifying) Text("回读校验中")
+                }
                 if (task.total < 0) {
                     Text(bytes(task.done))
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())

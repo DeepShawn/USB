@@ -59,7 +59,7 @@ internal class LocalDocument : ActivityResultContracts.OpenDocument() {
         super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
 
-private class LocalTree : ActivityResultContracts.OpenDocumentTree() {
+internal class LocalTree : ActivityResultContracts.OpenDocumentTree() {
     override fun createIntent(context: Context, input: Uri?): Intent =
         super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
@@ -113,7 +113,7 @@ private fun Storage(model: Devices, transfer: Transfer) {
                                 Text(when {
                                     !model.host -> "可管理本地文件夹或读取镜像。"
                                     count == 0 -> "通过 OTG 连接 U 盘或读卡器。"
-                                    else -> "系统已挂载的 U 盘可授权文件夹进行写入。"
+                                    else -> "系统未挂载时，可在下方只读识别 exFAT 设备。"
                                 }, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
@@ -121,7 +121,7 @@ private fun Storage(model: Devices, transfer: Transfer) {
                     item {
                         Panel {
                             Text("写入 U 盘", style = MaterialTheme.typography.titleLarge)
-                            Text("选择系统已挂载的 U 盘文件夹，可从手机复制文件、新建文件夹、重命名或删除文件。",
+                            Text("系统已挂载时选择目标目录，可复制文件或移动整个手机文件夹。",
                                 style = MaterialTheme.typography.bodyMedium)
                             Button(modifier = Modifier.fillMaxWidth(), onClick = { folderPicker.launch(null) }) {
                                 Text("选择写入文件夹")
@@ -154,7 +154,7 @@ private fun Storage(model: Devices, transfer: Transfer) {
                         }
                     }
                     item {
-                        Text("USB 直连识别和镜像为只读。写入完成后，请使用系统安全弹出再拔出 U 盘。",
+                        Text("直连默认只读。exFAT 直连写入需单独确认。完成后关闭会话，系统已挂载的盘请安全弹出。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -175,7 +175,7 @@ private fun Storage(model: Devices, transfer: Transfer) {
                         })
                     }
                     Text("USB ${BuildConfig.VERSION_NAME}\nAGPL-3.0-only\ngithub.com/DeepShawn/USB")
-                    Text("完全离线，无需 Root。只在系统授权的本地文件夹中写入。USB 直连和镜像只读，尚未完成真机验证。")
+                    Text("完全离线，无需 Root。支持系统授权目录和实验性 exFAT 直连写入。镜像和共享卷只读。尚未完成真机验证。")
                     Text("LiquidUI · MIT\nAndroidX / Material 3 · Apache 2.0\nFatFs R0.16 · ChaN")
                 }
             },

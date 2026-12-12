@@ -34,7 +34,7 @@ internal fun DeviceCard(source: Source, model: Devices, transfer: Transfer, brow
             Phase.WAITING -> "等待系统授权"
             Phase.DENIED -> "USB 授权被拒绝"
             Phase.READING -> "正在只读识别…"
-            Phase.READY -> "已连接  ·  只读"
+            Phase.READY -> "已连接  ·  默认只读"
             Phase.CLOSING -> "正在释放接口…"
             Phase.FAILED -> source.message ?: "读取失败"
             Phase.UNSUPPORTED -> "当前仅支持 SCSI / BOT 接口"
@@ -69,6 +69,16 @@ internal fun DeviceCard(source: Source, model: Devices, transfer: Transfer, brow
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Switch(checked = share != null, onCheckedChange = { model.toggleSharing(source, part.volume) })
+                        }
+                        if (part.direct != null) {
+                            HorizontalDivider()
+                            if (disk.partitions.any { model.shared[it.volume] != null }) {
+                                Text("请先关闭该盘的只读共享，再使用直连写入。")
+                            } else {
+                                TreeImport(part.direct,
+                                    "${source.name} · ${disk.name} · $label · ${bytes(part.bytes)} · LBA ${part.start} /",
+                                    transfer, source.phase == Phase.READY)
+                            }
                         }
                     } else Text(part.issue ?: "未挂载，仅显示格式特征", style = MaterialTheme.typography.bodySmall)
                 }

@@ -114,7 +114,7 @@ internal class SystemFolder(private val context: Context, private val tree: Uri,
         return entries
     }
 
-    private fun stat(uri: Uri) = query(uri).singleOrNull()?.takeIf { it.uri == uri }
+    internal fun stat(uri: Uri) = query(uri).singleOrNull()?.takeIf { it.uri == uri }
         ?: throw FolderError("项目已变化或设备已断开，请刷新")
 
     fun list(): Listing {
@@ -132,7 +132,7 @@ internal class SystemFolder(private val context: Context, private val tree: Uri,
             compareByDescending<DocumentItem> { it.directory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }))
     }
 
-    private fun checkTarget(name: String, original: DocumentItem? = null) {
+    internal fun checkTarget(name: String, original: DocumentItem? = null) {
         val current = list()
         if (!current.folder.canCreate) throw FolderError("该目录不允许写入")
         if (original == null && current.children.size >= MAX_ENTRIES) throw FolderError("该目录项目已达到上限")
@@ -142,11 +142,12 @@ internal class SystemFolder(private val context: Context, private val tree: Uri,
         current.nameProblem(name)?.let { throw FolderError(it) }
     }
 
-    fun createDirectory(name: String) {
+    fun createDirectory(name: String): DocumentItem {
         checkTarget(name)
         val uri = Documents.createDocument(resolver, folder, Doc.MIME_TYPE_DIR, name) ?: throw IOException()
         val created = stat(uri)
         if (created.name != name || !created.directory) throw FolderError("系统更改了新建项目，请刷新确认")
+        return created
     }
 
     fun rename(item: DocumentItem, name: String) {
@@ -233,6 +234,7 @@ internal class SystemFolder(private val context: Context, private val tree: Uri,
 internal fun Exception.folderMessage(): String = when (this) {
     is FolderError, is InvalidMedia, is InsufficientSpace ->
         message ?: "无法写入"
+    is io.github.deepshawn.usb.scsi.SenseError, is io.github.deepshawn.usb.scsi.TransportError -> userMessage()
     is SecurityException -> "访问权限已失效，请重新选择目标文件夹"
     else -> "操作未完成，请检查设备连接、可用空间和文件夹权限"
 }
