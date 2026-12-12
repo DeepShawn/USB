@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.22)
 project(usb LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Keep native build IDs independent of the local checkout and SDK paths.
+get_filename_component(USB_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+add_compile_options("-ffile-prefix-map=${USB_ROOT}=."
+                    "-ffile-prefix-map=${CMAKE_ANDROID_NDK}=ndk" -fdebug-compilation-dir=.)
 set(LIQUID "${CMAKE_CURRENT_LIST_DIR}/../../../../third_party/LiquidUI/native")
 if(NOT EXISTS "${LIQUID}/core/paint.cpp")
     message(FATAL_ERROR "Run git submodule update --init --recursive before building")
