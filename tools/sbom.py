@@ -27,7 +27,7 @@ for owner, name in [("DeepShawn", "LiquidUI"), ("abbrev", "fatfs")]:
 json.dump({
     "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
     "metadata": {"component": {
-        "type": "application", "name": "io.github.deepshawn.usb", "version": "0.1.0-dev",
+        "type": "application", "name": "io.github.deepshawn.usb", "version": re.search(r'versionName = "([^"]+)"', (repo / "app/build.gradle.kts").read_text())[1],
         "licenses": [{"license": {"id": "AGPL-3.0-only"}}]
     }},
     "components": components,

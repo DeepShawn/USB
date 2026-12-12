@@ -32,11 +32,16 @@ internal fun TransferDialog(model: Transfer) {
             if (task.result != null) SelectionContainer { Text(task.result) }
             else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (task.verifying) Text("回读校验中")
-                Text("${bytes(task.done)} / ${bytes(task.total)}")
-                LinearProgressIndicator(
-                    progress = { task.done.toFloat() / task.total.coerceAtLeast(1) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (task.total < 0) {
+                    Text(bytes(task.done))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    Text("${bytes(task.done)} / ${bytes(task.total)}")
+                    LinearProgressIndicator(
+                        progress = { task.done.toFloat() / task.total.coerceAtLeast(1) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         },
         confirmButton = { TextButton(onClick = model::close) { Text(if (task.result == null) "取消" else "关闭") } },

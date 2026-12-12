@@ -10,15 +10,18 @@ import androidx.lifecycle.AndroidViewModel
 import io.github.deepshawn.usb.MainActivity
 import io.github.deepshawn.usb.R
 import io.github.deepshawn.usb.block.DiskTools
+import io.github.deepshawn.usb.host.SourceFile
+import io.github.deepshawn.usb.host.SystemFolder
+import io.github.deepshawn.usb.host.folderMessage
 import io.github.deepshawn.usb.provider.SharedVolumes
+import io.github.deepshawn.usb.vfs.CopyReceipt
 import io.github.deepshawn.usb.vfs.Entry
 import io.github.deepshawn.usb.vfs.ReadVolume
 import io.github.deepshawn.usb.vfs.transfer
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.IOException
 import java.io.OutputStream
-import java.security.MessageDigest
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 
 internal class CreateLocalCopy : ActivityResultContracts.CreateDocument("application/octet-stream") {
     override fun createIntent(context: Context, input: String): Intent =
@@ -33,14 +36,13 @@ internal data class Task(
     val result: String? = null,
 )
 
+private typealias Progress = (Long, Boolean) -> Unit
+
 private class Work(
     val initial: Task,
-    val action: (OutputStream?, (Long) -> Unit) -> String,
-    val benchmark: Boolean = false,
-    val destination: Uri? = null,
-) {
-    fun save(uri: Uri) = Work(initial, action, destination = uri)
-}
+    val warning: String = "",
+    val action: (Progress) -> String,
+)
 
 // A single, user-started operation. Neither file names nor handles are sent in intents.
 private object Queue {
@@ -56,26 +58,51 @@ private object Queue {
 
 internal class Transfer(private val app: Application) : AndroidViewModel(app) {
     val state = Queue.state
-    private var awaitingTarget: Work? = null
+    private var awaitingTarget: ((Uri) -> Work)? = null
 
-    private fun fileWork(volume: ReadVolume, file: Entry) = Work(
-        Task(file.name, file.size), { output, progress -> volume.transfer(file, output, progress) },
-    )
-
-    fun prepare(volume: ReadVolume, file: Entry) { awaitingTarget = fileWork(volume, file) }
-    fun start(volume: ReadVolume, file: Entry) = launch(fileWork(volume, file))
-    fun prepareImage(tools: DiskTools) {
-        awaitingTarget = Work(Task("整盘镜像", tools.size), { out, progress -> tools.backup(requireNotNull(out), progress) })
+    fun prepare(volume: ReadVolume, file: Entry) {
+        prepareExport(Task(file.name, file.size)) { out, progress -> volume.transfer(file, out, progress) }
     }
 
-    fun benchmark(tools: DiskTools) = launch(Work(Task("顺序读取", tools.sampleSize), { _, progress ->
-        "顺序读取 %.2f MiB/s\n结果包含系统缓存和传输开销。".format(tools.benchmark(progress))
-    }, benchmark = true))
+    fun start(volume: ReadVolume, file: Entry) = launch(Work(Task(file.name, file.size)) { progress ->
+        val hash = volume.transfer(file) { progress(it, false) }
+        "SHA-256\n$hash"
+    })
+
+    fun prepareImage(tools: DiskTools) {
+        prepareExport(Task("整盘镜像", tools.size), tools::backup)
+    }
+
+    fun benchmark(tools: DiskTools) = launch(Work(Task("顺序读取", tools.sampleSize)) { progress ->
+        val speed = tools.benchmark { progress(it, false) }
+        "顺序读取 %.2f MiB/s\n结果包含系统缓存和传输开销。".format(speed)
+    })
+
+    fun importFile(folder: SystemFolder, source: SourceFile, name: String) {
+        launch(Work(Task(name, source.bytes ?: -1L), "，请检查目标文件和临时文件") { progress ->
+            val receipt = folder.importFile(source, name, progress)
+            "已写入并回读校验 · SHA-256\n" + receipt.sha256
+        })
+    }
+
+    private fun prepareExport(task: Task, write: (OutputStream, (Long) -> Unit) -> String) {
+        awaitingTarget = { uri ->
+            Work(task, "，目标可能留有不完整的文件") { progress ->
+                require(uri.scheme == "content" && uri.authority != SharedVolumes.AUTHORITY)
+                val resolver = app.contentResolver
+                val output = resolver.openOutputStream(uri, "w") ?: throw IOException()
+                val hash = output.use { write(it) { done -> progress(done, false) } }
+                val input = resolver.openInputStream(uri) ?: throw IOException()
+                input.use { CopyReceipt(task.total, hash).verify(it) { done -> progress(done, true) } }
+                "已导出，回读校验一致 · SHA-256\n$hash"
+            }
+        }
+    }
 
     fun save(uri: Uri?) {
         val operation = awaitingTarget ?: return
         awaitingTarget = null
-        if (uri != null) launch(operation.save(uri))
+        if (uri != null) launch(operation(uri))
     }
 
     private fun launch(work: Work) {
@@ -120,14 +147,14 @@ class TransferService : Service() {
             return START_NOT_STICKY
         }
         Queue.job = scope.launch {
-            val warning = if (work.destination != null) "，目标可能留有不完整的文件" else ""
+            val warning = work.warning
             try {
                 val message = withContext(Dispatchers.IO) { execute(work) }
                 Queue.state.value = work.initial.copy(done = work.initial.total, result = message)
             } catch (_: CancellationException) {
                 Queue.state.value = work.initial.copy(result = "已取消或设备已断开$warning")
-            } catch (_: Exception) {
-                Queue.state.value = work.initial.copy(result = "读取、导出或校验失败$warning")
+            } catch (e: Exception) {
+                Queue.state.value = work.initial.copy(result = e.folderMessage() + warning)
             } catch (_: LinkageError) {
                 Queue.state.value = work.initial.copy(result = "驱动不可用$warning")
             } finally {
@@ -141,36 +168,10 @@ class TransferService : Service() {
 
     private suspend fun execute(work: Work): String {
         val job = currentCoroutineContext().job
-        val progress: (Long) -> Unit = {
+        return work.action { done, verifying ->
             job.ensureActive()
-            Queue.state.value = work.initial.copy(done = it)
+            Queue.state.value = work.initial.copy(done = done, verifying = verifying)
         }
-        val uri = work.destination
-        if (uri == null) {
-            val result = work.action(null, progress)
-            return if (work.benchmark) result else "SHA-256\n$result"
-        }
-        require(uri.scheme == "content" && uri.authority != SharedVolumes.AUTHORITY)
-        val output = contentResolver.openOutputStream(uri, "w") ?: throw IOException()
-        val hash = output.use { work.action(it, progress) }
-        val sha = MessageDigest.getInstance("SHA-256")
-        var total = 0L
-        val buffer = ByteArray(256 * 1024)
-        val input = contentResolver.openInputStream(uri) ?: throw IOException()
-        input.use {
-            while (true) {
-                job.ensureActive()
-                val n = it.read(buffer)
-                if (n < 0) break
-                if (n == 0 || total > work.initial.total - n) throw IOException()
-                total += n
-                sha.update(buffer, 0, n)
-                Queue.state.value = work.initial.copy(done = total, verifying = true)
-            }
-        }
-        val readBack = sha.digest().joinToString("") { "%02x".format(it) }
-        if (work.initial.total != total || hash != readBack) throw IOException()
-        return "已导出，回读校验一致 · SHA-256\n$hash"
     }
 
     private fun notification(): Notification {
@@ -182,7 +183,7 @@ class TransferService : Service() {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.usb_icon).setOngoing(true).setContentIntent(open)
-            .setContentTitle("USB 正在读取或校验文件").setProgress(0, 0, true)
+            .setContentTitle("USB 正在传输或校验文件").setProgress(0, 0, true)
             .addAction(Notification.Action.Builder(null, "取消", cancel).build()).build()
     }
 

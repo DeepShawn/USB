@@ -2,6 +2,7 @@ package io.github.deepshawn.usb
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,8 +54,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private class LocalImage : ActivityResultContracts.OpenDocument() {
+internal class LocalDocument : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+}
+
+private class LocalTree : ActivityResultContracts.OpenDocumentTree() {
+    override fun createIntent(context: Context, input: Uri?): Intent =
         super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
 
@@ -66,7 +72,9 @@ private fun Storage(model: Devices, transfer: Transfer) {
     val glass by preference.collectAsState(initial = true)
     var settings by rememberSaveable { mutableStateOf(false) }
     var sectorSize by rememberSaveable { mutableIntStateOf(512) }
-    val picker = rememberLauncherForActivityResult(LocalImage()) { it?.let { uri -> model.openImage(uri, sectorSize) } }
+    val picker = rememberLauncherForActivityResult(LocalDocument()) { it?.let { uri -> model.openImage(uri, sectorSize) } }
+    var tree by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val folderPicker = rememberLauncherForActivityResult(LocalTree()) { tree = it }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var disk by rememberSaveable { mutableIntStateOf(0) }
     var partition by rememberSaveable { mutableIntStateOf(0) }
@@ -78,7 +86,10 @@ private fun Storage(model: Devices, transfer: Transfer) {
     Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { insets ->
         Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
             val body = Modifier.widthIn(max = 760.dp).fillMaxSize()
-            if (target != null) {
+            val destination = tree
+            if (destination != null) {
+                FolderBrowser(body, destination, glass, transfer) { tree = null }
+            } else if (target != null) {
                 Browser(body, target, glass, transfer, onBack = { selected = null })
             } else {
                 LazyColumn(
@@ -100,10 +111,20 @@ private fun Storage(model: Devices, transfer: Transfer) {
                                 Text(if (count > 0) "已连接 $count 台设备" else "USB 存储",
                                     style = MaterialTheme.typography.titleLarge)
                                 Text(when {
-                                    !model.host -> "没有 USB Host，可读取本地镜像。"
+                                    !model.host -> "可管理本地文件夹或读取镜像。"
                                     count == 0 -> "通过 OTG 连接 U 盘或读卡器。"
-                                    else -> "仅在授权后读取，不写入磁盘。"
+                                    else -> "系统已挂载的 U 盘可授权文件夹进行写入。"
                                 }, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                    item {
+                        Panel {
+                            Text("写入 U 盘", style = MaterialTheme.typography.titleLarge)
+                            Text("选择系统已挂载的 U 盘文件夹，可从手机复制文件、新建文件夹、重命名或删除文件。",
+                                style = MaterialTheme.typography.bodyMedium)
+                            Button(modifier = Modifier.fillMaxWidth(), onClick = { folderPicker.launch(null) }) {
+                                Text("选择写入文件夹")
                             }
                         }
                     }
@@ -133,7 +154,7 @@ private fun Storage(model: Devices, transfer: Transfer) {
                         }
                     }
                     item {
-                        Text("只读模式  ·  已由系统挂载的卷请使用系统文件管理器。关闭会话仅释放本应用的访问权限。",
+                        Text("USB 直连识别和镜像为只读。写入完成后，请使用系统安全弹出再拔出 U 盘。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -153,8 +174,8 @@ private fun Storage(model: Devices, transfer: Transfer) {
                             scope.launch { context.settings.edit { it[glassKey] = checked } }
                         })
                     }
-                    Text("USB 0.1.0-dev\nAGPL-3.0-only\ngithub.com/DeepShawn/USB")
-                    Text("完全离线，无需 Root。仅支持只读探测，尚未完成实体 USB 兼容性验证。")
+                    Text("USB ${BuildConfig.VERSION_NAME}\nAGPL-3.0-only\ngithub.com/DeepShawn/USB")
+                    Text("完全离线，无需 Root。只在系统授权的本地文件夹中写入。USB 直连和镜像只读，尚未完成真机验证。")
                     Text("LiquidUI · MIT\nAndroidX / Material 3 · Apache 2.0\nFatFs R0.16 · ChaN")
                 }
             },
